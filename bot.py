@@ -1,4 +1,7 @@
 import asyncio
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import (
     Message,
@@ -127,7 +130,6 @@ async def reklama_yuborish(bot: Bot):
             "👉 Buyurtma berish uchun botdan foydalaning"
         )
 
-        # 🧍 Yo‘lovchilarga (bot ichida)
         for uid, user in USERS.items():
             if user["role"] == "🧍 Yo‘lovchi":
                 try:
@@ -135,7 +137,6 @@ async def reklama_yuborish(bot: Bot):
                 except:
                     pass
 
-        # 🚕 Haydovchilar guruhiga
         try:
             await bot.send_message(DRIVER_GROUP_ID, ad_text)
         except:
@@ -148,7 +149,6 @@ async def main():
     bot = Bot(token=BOT_TOKEN)
     dp = Dispatcher(storage=MemoryStorage())
 
-    # ---------- START ----------
     @dp.message(Command("start"))
     async def start_handler(message: Message, state: FSMContext):
         await state.clear()
@@ -159,17 +159,13 @@ async def main():
                 await message.answer("🏠 Asosiy menyu:", reply_markup=passenger_menu())
             else:
                 if not user.get("approved"):
-                    await message.answer(
-                        "⏳ Siz hali admin tomonidan tasdiqlanmagansiz.\n"
-                        "Iltimos, kuting."
-                    )
+                    await message.answer("⏳ Admin tasdiqlashini kuting.")
                 else:
                     await message.answer("🏠 Asosiy menyu:", reply_markup=driver_menu())
         else:
             await message.answer("Kim sifatida foydalanasiz?", reply_markup=role_keyboard())
             await state.set_state(RegisterState.role)
 
-    # ---------- REGISTRATSIYA ----------
     @dp.message(RegisterState.role)
     async def role_handler(message: Message, state: FSMContext):
         await state.update_data(role=message.text)
@@ -196,109 +192,50 @@ async def main():
 
         await state.clear()
 
-        # ----- HAYDOVCHI -----
         if data["role"] == "🚕 Haydovchi":
             keyboard = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="✅ Tasdiqlash",
-                            callback_data=f"approve_{uid}"
-                        ),
-                        InlineKeyboardButton(
-                            text="❌ Rad etish",
-                            callback_data=f"reject_{uid}"
-                        )
-                    ]
-                ]
-            )
-
-            admin_text = (
-                "🚕 YANGI HAYDOVCHI SO‘ROVI\n\n"
-                f"👤 Ism: {data['name']}\n"
-                f"📞 Telefon: {message.contact.phone_number}\n"
-                f"🆔 Telegram ID: {uid}\n\n"
-                "Qarorni tanlang:"
+                inline_keyboard=[[
+                    InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"approve_{uid}"),
+                    InlineKeyboardButton(text="❌ Rad etish", callback_data=f"reject_{uid}")
+                ]]
             )
 
             await bot.send_message(
                 ADMIN_GROUP_ID,
-                admin_text,
+                f"🚕 Yangi haydovchi:\n👤 {data['name']}\n📞 {message.contact.phone_number}",
                 reply_markup=keyboard
             )
 
-            await message.answer(
-                "⏳ So‘rovingiz adminga yuborildi.\n"
-                "Tasdiqlanishini kuting."
-            )
+            await message.answer("⏳ So‘rov adminga yuborildi.")
             return
 
-        # ----- YO‘LOVCHI -----
         await message.answer("✅ Ro‘yxatdan o‘tdingiz!", reply_markup=passenger_menu())
 
-    # ---------- ADMIN TUGMALARI ----------
     @dp.callback_query(F.data.startswith("approve_"))
     async def approve_driver(callback: CallbackQuery):
         uid = int(callback.data.split("_")[1])
-        user = USERS.get(uid)
-
-        if not user:
-            await callback.answer("Foydalanuvchi topilmadi", show_alert=True)
-            return
-
-        user["approved"] = True
-
-        await bot.send_message(
-            uid,
-            "✅ Tabriklaymiz!\n"
-            "Siz haydovchi sifatida TASDIQLANDINGIZ 🚕",
-            reply_markup=driver_menu()
-        )
-
-        await callback.message.edit_text(
-            callback.message.text + "\n\n✅ TASDIQLANDI"
-        )
+        USERS[uid]["approved"] = True
+        await callback.bot.send_message(uid, "✅ Siz tasdiqlandingiz!", reply_markup=driver_menu())
         await callback.answer("Tasdiqlandi")
 
     @dp.callback_query(F.data.startswith("reject_"))
     async def reject_driver(callback: CallbackQuery):
         uid = int(callback.data.split("_")[1])
-        user = USERS.get(uid)
-
-        if not user:
-            await callback.answer("Foydalanuvchi topilmadi", show_alert=True)
-            return
-
-        await bot.send_message(
-            uid,
-            "❌ Afsus.\n"
-            "Siz haydovchi sifatida tasdiqlanmadingiz."
-        )
-
-        await callback.message.edit_text(
-            callback.message.text + "\n\n❌ RAD ETILDI"
-        )
+        await callback.bot.send_message(uid, "❌ Rad etildingiz.")
         await callback.answer("Rad etildi")
 
-    # ---------- TAXI (YO‘LOVCHI) ----------
     @dp.message(F.text == "🚖 Taxi chaqirish")
     async def taxi_start(message: Message, state: FSMContext):
-        user = USERS.get(message.from_user.id)
-        if not user or user["role"] != "🧍 Yo‘lovchi":
-            return
-
         await message.answer("Yo‘nalishni tanlang:", reply_markup=direction_menu())
         await state.set_state(TaxiOrder.direction)
 
     @dp.message(TaxiOrder.direction)
     async def taxi_direction(message: Message, state: FSMContext):
         await state.update_data(direction=message.text)
-
         if "Vodiydan" in message.text:
             await message.answer("Voha viloyatini tanlang:", reply_markup=voha_regions())
         else:
             await message.answer("Vodiy viloyatini tanlang:", reply_markup=vodiy_regions())
-
         await state.set_state(TaxiOrder.region)
 
     @dp.message(TaxiOrder.region)
@@ -318,69 +255,38 @@ async def main():
         data = await state.get_data()
         user = USERS.get(message.from_user.id)
 
-        if not user:
-            await message.answer(
-                "⚠️ Xatolik yuz berdi.\n"
-                "Iltimos, /start bosib qaytadan boshlang."
-            )
-            await state.clear()
-            return
-
-        people = message.text
-
         text = (
-            "🚖 YANGI TAXI BUYURTMA\n\n"
-            f"📍 Yo‘nalish: {data.get('direction')} → {data.get('region')}\n"
-            f"📅 Sana: {data.get('date')}\n"
-            f"👥 Kishi: {people}\n\n"
-            f"👤 Mijoz: {user.get('name')}\n"
-            f"📞 Telefon: {user.get('phone')}"
+            f"🚖 YANGI BUYURTMA\n"
+            f"{data['direction']} → {data['region']}\n"
+            f"Sana: {data['date']}\n"
+            f"Kishi: {message.text}\n\n"
+            f"Mijoz: {user['name']}\n"
+            f"Tel: {user['phone']}"
         )
 
-        # Guruhlarga yuborish
         await message.bot.send_message(ADMIN_GROUP_ID, text)
         await message.bot.send_message(DRIVER_GROUP_ID, text)
 
-        # FOYDALANUVCHIGA JAVOB (BU ENDI 100% CHIQADI)
-        await message.answer(
-            "✅ Buyurtmangiz qabul qilindi!\n"
-            "Haydovchilar bilan bog‘lanamiz 🚕",
-            reply_markup=passenger_menu()
-        )
-
+        await message.answer("✅ Buyurtma qabul qilindi!", reply_markup=passenger_menu())
         await state.clear()
 
-    # ---------- POCHTA ----------
-    @dp.message(F.text == "📦 Pochta yuborish")
-    async def post_handler(message: Message):
-        await message.answer(
-            "📦 Pochta yuborish uchun so‘rovingiz adminga yuborildi.\n"
-            "Tez orada haydovchi siz bilan bog‘lanadi.",
-            reply_markup=passenger_menu()
-        )
-
-    # ---------- MA’LUMOT ----------
-    @dp.message(F.text == "ℹ️ Ma’lumot")
-    async def info_handler(message: Message):
-        await message.answer("ℹ️ Taxi va pochta xizmatlari uchun bot.")
-
-    # ---------- ASOSIY MENYU ----------
-    @dp.message(F.text == "🏠 Asosiy menyu")
-    async def main_menu_handler(message: Message, state: FSMContext):
-        await state.clear()
-        user = USERS.get(message.from_user.id)
-
-        if user and user["role"] == "🧍 Yo‘lovchi":
-            await message.answer("🏠 Asosiy menyu:", reply_markup=passenger_menu())
-        elif user and user["role"] == "🚕 Haydovchi" and user.get("approved"):
-            await message.answer("🏠 Asosiy menyu:", reply_markup=driver_menu())
-        else:
-            await message.answer("⏳ Tasdiqlanishni kuting.")
-
-    # 🔔 REKLAMA ISHGA TUSHIRILADI
     asyncio.create_task(reklama_yuborish(bot))
-
     await dp.start_polling(bot)
+
+
+# ================= RENDER PORT HACK =================
+
+def run_dummy_server():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+
+    server = HTTPServer(("0.0.0.0", 10000), Handler)
+    server.serve_forever()
+
+threading.Thread(target=run_dummy_server, daemon=True).start()
 
 
 if __name__ == "__main__":
